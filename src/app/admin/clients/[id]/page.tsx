@@ -1,5 +1,11 @@
 import { notFound } from "next/navigation";
-import { getSupabaseAdmin } from "@/lib/supabase/admin";
+import { getSupabaseAdmin, isSupabaseAdminConfigured } from "@/lib/supabase/admin";
+import {
+  demoGetClientById,
+  demoGetFaqs,
+  demoGetReviews,
+  demoGetServices,
+} from "@/lib/demoStore";
 import { ClientEditor } from "@/components/admin/ClientEditor";
 import type { Client, Faq, Review, Service } from "@/types/database";
 
@@ -11,6 +17,21 @@ interface PageProps {
 
 export default async function AdminClientDetailPage({ params }: PageProps) {
   const { id } = await params;
+
+  if (!isSupabaseAdminConfigured()) {
+    const client = demoGetClientById(id);
+    if (!client) notFound();
+
+    return (
+      <ClientEditor
+        client={client}
+        initialServices={demoGetServices(id)}
+        initialFaqs={demoGetFaqs(id)}
+        initialReviews={demoGetReviews(id)}
+      />
+    );
+  }
+
   const supabase = getSupabaseAdmin();
 
   const { data: clientData } = await supabase
