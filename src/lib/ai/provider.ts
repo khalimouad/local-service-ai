@@ -21,13 +21,46 @@ export interface AIGenerateResponse {
 
 /**
  * Swappable AI provider interface.
- * Implement this interface to swap Gemini for OpenAI, Anthropic, or any local model.
+ * Implement this interface to swap Gemini, DeepSeek, OpenAI, or any other model.
  */
 export interface AIProvider {
   generateReply(request: AIGenerateRequest): Promise<AIGenerateResponse>;
 }
 
 const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash-lite";
+const DEFAULT_DEEPSEEK_MODEL = "deepseek-chat";
+
+function parseStructuredReply(
+  rawText: string,
+  tokensUsed: number
+): AIGenerateResponse {
+  try {
+    const parsed = JSON.parse(rawText) as {
+      replyText?: string;
+      requestHumanHandoff?: boolean;
+      handoffReason?: string;
+    };
+
+    return {
+      replyText:
+        typeof parsed.replyText === "string" && parsed.replyText.trim().length > 0
+          ? parsed.replyText.trim()
+          : "Thanks for reaching out! Please share your device/item model and issue so our team can help you.",
+      requestHumanHandoff: Boolean(parsed.requestHumanHandoff),
+      handoffReason: parsed.handoffReason || null,
+      tokensUsed,
+    };
+  } catch {
+    return {
+      replyText:
+        rawText ||
+        "Thanks for reaching out! Please share your device/item model and issue so our team can assist you.",
+      requestHumanHandoff: false,
+      handoffReason: null,
+      tokensUsed,
+    };
+  }
+}
 
 class GeminiAIProvider implements AIProvider {
   private client: GoogleGenAI;
@@ -86,37 +119,70 @@ class GeminiAIProvider implements AIProvider {
       (response.usageMetadata?.promptTokenCount ?? 0) +
         (response.usageMetadata?.candidatesTokenCount ?? 0);
 
-    try {
-      const parsed = JSON.parse(rawText) as {
-        replyText?: string;
-        requestHumanHandoff?: boolean;
-        handoffReason?: string;
-      };
+    return parseStructuredReply(rawText, tokensUsed);
+  }
+}
 
-      return {
-        replyText:
-          typeof parsed.replyText === "string" && parsed.replyText.trim().length > 0
-            ? parsed.replyText.trim()
-            : "Thanks for reaching out! Please share your device/item model and issue so our team can help you.",
-        requestHumanHandoff: Boolean(parsed.requestHumanHandoff),
-        handoffReason: parsed.handoffReason || null,
-        tokensUsed,
-      };
-    } catch {
-      return {
-        replyText:
-          rawText ||
-          "Thanks for reaching out! Please share your device/item model and issue so our team can assist you.",
-        requestHumanHandoff: false,
-        handoffReason: null,
-        tokensUsed,
-      };
+class DeepSeekAIProvider implements AIProvider {
+  private apiKey: string;
+  private model: string;
+
+  constructor(apiKey: string, model = DEFAULT_DEEPSEEK_MODEL) {
+    this.apiKey = apiKey;
+    this.model = model;
+  }
+
+  async generateReply(request: AIGenerateRequest): Promise<AIGenerateResponse> {
+    const jsonSystemPrompt = `${request.systemPrompt}
+
+OUTPUT FORMAT (STRICT JSON):
+Respond ONLY with a valid JSON object using this exact shape:
+{
+  "replyText": "customer-facing reply string formatted for the active channel",
+  "requestHumanHandoff": false,
+  "handoffReason": ""
+}`;
+
+    const response = await fetch("https://api.deepseek.com/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${this.apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: this.model,
+        temperature: request.temperature ?? 0.3,
+        response_format: { type: "json_object" },
+        messages: [
+          { role: "system", content: jsonSystemPrompt },
+          ...request.history.map((turn) => ({
+            role: turn.role,
+            content: turn.content,
+          })),
+          { role: "user", content: request.userMessage },
+        ],
+      }),
+    });
+
+    if (!response.ok) {
+      const errBody = await response.text().catch(() => "");
+      throw new Error(`DeepSeek API error (${response.status}): ${errBody}`);
     }
+
+    const data = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      usage?: { total_tokens?: number };
+    };
+
+    const rawText = data.choices?.[0]?.message?.content?.trim() || "";
+    const tokensUsed = data.usage?.total_tokens ?? 0;
+
+    return parseStructuredReply(rawText, tokensUsed);
   }
 }
 
 /**
- * Deterministic demo provider used when GEMINI_API_KEY is not configured yet.
+ * Deterministic demo provider used when no AI API key is configured yet.
  * Reads the live service & pricing table, hours, and FAQs injected into systemPrompt.
  */
 class DemoAIProvider implements AIProvider {
@@ -132,7 +198,6 @@ class DemoAIProvider implements AIProvider {
     const address = addressMatch?.[1]?.trim() || "our local shop";
     const phone = phoneMatch?.[1]?.trim() || "";
 
-    // Extract service lines
     const serviceSection =
       request.systemPrompt.split("SERVICE & PRICING TABLE:\n")[1]?.split("\n\nFREQUENTLY ASKED QUESTIONS:")[0] ||
       "";
@@ -141,7 +206,6 @@ class DemoAIProvider implements AIProvider {
       .map((l) => l.replace(/^- /, "").trim())
       .filter(Boolean);
 
-    // Human handoff request
     if (/(human|owner|manager|person|technician|agent|call me|speak to)/.test(q)) {
       return {
         replyText: `I'd be happy to connect you with a technician at ${bold(businessName)}! ${
@@ -153,7 +217,6 @@ class DemoAIProvider implements AIProvider {
       };
     }
 
-    // Hours
     if (/(hour|open|close|time|today|weekend|sunday|saturday)/.test(q)) {
       const hoursBlock =
         request.systemPrompt.split("- Business Hours:\n")[1]?.split("\n\nSERVICE & PRICING TABLE:")[0] ||
@@ -166,7 +229,6 @@ class DemoAIProvider implements AIProvider {
       };
     }
 
-    // Location
     if (/(where|location|address|map|directions|find you)/.test(q)) {
       return {
         replyText: `You can visit ${bold(businessName)} at:\n${address}${
@@ -178,7 +240,6 @@ class DemoAIProvider implements AIProvider {
       };
     }
 
-    // Match specific services by keywords
     const queryWords = q
       .replace(/[^a-z0-9\s]/g, " ")
       .split(/\s+/)
@@ -204,7 +265,6 @@ class DemoAIProvider implements AIProvider {
       };
     }
 
-    // General price list / menu inquiry
     if (/(price|prices|pricing|cost|quote|menu|repair|service)/.test(q)) {
       const preview = serviceLines.slice(0, 4).map((s) => `• ${s}`).join("\n");
       return {
@@ -215,7 +275,6 @@ class DemoAIProvider implements AIProvider {
       };
     }
 
-    // Default helpful response
     return {
       replyText: `Thanks for messaging ${bold(businessName)}! Tell me your device/item model and the issue you're having, and I'll share exact pricing from our menu right away.`,
       requestHumanHandoff: false,
@@ -225,17 +284,43 @@ class DemoAIProvider implements AIProvider {
   }
 }
 
-let cachedGeminiProvider: AIProvider | null = null;
+let cachedProvider: AIProvider | null = null;
 const demoProvider = new DemoAIProvider();
 
 export function getAIProvider(): AIProvider {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    return demoProvider;
+  const preferred = process.env.AI_PROVIDER?.toLowerCase();
+  const deepseekKey = process.env.DEEPSEEK_API_KEY;
+  const geminiKey = process.env.GEMINI_API_KEY;
+
+  if (preferred === "gemini" && geminiKey) {
+    if (!cachedProvider) {
+      cachedProvider = new GeminiAIProvider(
+        geminiKey,
+        process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL
+      );
+    }
+    return cachedProvider;
   }
 
-  if (cachedGeminiProvider) return cachedGeminiProvider;
-  const model = process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
-  cachedGeminiProvider = new GeminiAIProvider(apiKey, model);
-  return cachedGeminiProvider;
+  if (deepseekKey) {
+    if (!cachedProvider) {
+      cachedProvider = new DeepSeekAIProvider(
+        deepseekKey,
+        process.env.DEEPSEEK_MODEL || DEFAULT_DEEPSEEK_MODEL
+      );
+    }
+    return cachedProvider;
+  }
+
+  if (geminiKey) {
+    if (!cachedProvider) {
+      cachedProvider = new GeminiAIProvider(
+        geminiKey,
+        process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL
+      );
+    }
+    return cachedProvider;
+  }
+
+  return demoProvider;
 }
