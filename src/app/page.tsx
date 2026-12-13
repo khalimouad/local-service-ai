@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ArrowRight, Bot, Globe, MessageSquare, ShieldCheck, Wrench } from "lucide-react";
-import { getSupabaseAdmin, isSupabaseConfigured } from "@/lib/supabase/admin";
+import { getSupabaseAdmin, isSupabaseAdminConfigured } from "@/lib/supabase/admin";
+import { demoListClients } from "@/lib/demoStore";
 import type { PublicClient } from "@/types/database";
 
 export const dynamic = "force-dynamic";
@@ -8,7 +9,18 @@ export const dynamic = "force-dynamic";
 export default async function HomePage() {
   let activeClients: Pick<PublicClient, "id" | "slug" | "business_name" | "industry" | "tagline">[] = [];
 
-  if (isSupabaseConfigured() && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+  if (!isSupabaseAdminConfigured()) {
+    activeClients = demoListClients()
+      .filter((c) => c.is_active)
+      .slice(0, 6)
+      .map(({ id, slug, business_name, industry, tagline }) => ({
+        id,
+        slug,
+        business_name,
+        industry,
+        tagline,
+      }));
+  } else {
     try {
       const supabase = getSupabaseAdmin();
       const { data } = await supabase

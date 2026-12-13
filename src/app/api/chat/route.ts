@@ -1,6 +1,11 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
-import { getSupabaseAdmin } from "@/lib/supabase/admin";
+import { getSupabaseAdmin, isSupabaseAdminConfigured } from "@/lib/supabase/admin";
+import {
+  demoGetClientBySlug,
+  demoGetConversation,
+  demoGetMessagesByConversation,
+} from "@/lib/demoStore";
 import { checkChatRateLimit } from "@/lib/rateLimit";
 import { processIncomingMessage } from "@/lib/ai/chatEngine";
 
@@ -24,6 +29,15 @@ export async function GET(request: NextRequest) {
 
     if (!slug || !sessionId) {
       return NextResponse.json({ messages: [] });
+    }
+
+    if (!isSupabaseAdminConfigured()) {
+      const client = demoGetClientBySlug(slug, true);
+      if (!client) return NextResponse.json({ messages: [] });
+      const conv = demoGetConversation(client.id, "web", sessionId);
+      if (!conv) return NextResponse.json({ messages: [] });
+      const messages = demoGetMessagesByConversation(conv.id).slice(-50);
+      return NextResponse.json({ messages });
     }
 
     const supabase = getSupabaseAdmin();
@@ -96,20 +110,26 @@ export async function POST(request: NextRequest) {
     }
 
     const { slug, sessionId, message } = parsed.data;
-    const supabase = getSupabaseAdmin();
+    let clientId: string | null = null;
 
-    const { data: client, error: clientError } = await supabase
-      .from("clients")
-      .select("id, is_active")
-      .eq("slug", slug)
-      .maybeSingle();
+    if (!isSupabaseAdminConfigured()) {
+      clientId = demoGetClientBySlug(slug, false)?.id ?? null;
+    } else {
+      const supabase = getSupabaseAdmin();
+      const { data: client } = await supabase
+        .from("clients")
+        .select("id, is_active")
+        .eq("slug", slug)
+        .maybeSingle();
+      clientId = (client as { id: string } | null)?.id ?? null;
+    }
 
-    if (clientError || !client) {
+    if (!clientId) {
       return NextResponse.json({ error: "Business not found." }, { status: 404 });
     }
 
     const result = await processIncomingMessage({
-      clientId: (client as { id: string }).id,
+      clientId,
       channel: "web",
       externalUserId: sessionId,
       userMessage: message,

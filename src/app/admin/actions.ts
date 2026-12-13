@@ -3,10 +3,30 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { getSupabaseAdmin } from "@/lib/supabase/admin";
+import {
+  getSupabaseAdmin,
+  isSupabaseAdminConfigured,
+  isSupabaseConfigured,
+} from "@/lib/supabase/admin";
+import {
+  demoCreateClient,
+  demoDeleteClient,
+  demoDeleteFaq,
+  demoDeleteReview,
+  demoDeleteService,
+  demoUpdateClient,
+  demoUpdateConversation,
+  demoUpsertFaq,
+  demoUpsertReview,
+  demoUpsertService,
+} from "@/lib/demoStore";
 import type { BusinessHours, PriceType } from "@/types/database";
 
 async function requireAdmin() {
+  if (!isSupabaseConfigured()) {
+    return { id: "demo-admin", email: "demo@localservice.ai" };
+  }
+
   const supabase = await createSupabaseServerClient();
   const {
     data: { user },
@@ -18,9 +38,12 @@ async function requireAdmin() {
 }
 
 export async function signOutAction() {
-  const supabase = await createSupabaseServerClient();
-  await supabase.auth.signOut();
-  redirect("/admin/login");
+  if (isSupabaseConfigured()) {
+    const supabase = await createSupabaseServerClient();
+    await supabase.auth.signOut();
+    redirect("/admin/login");
+  }
+  redirect("/");
 }
 
 export async function createClientAction(input: {
@@ -33,7 +56,6 @@ export async function createClientAction(input: {
   primary_color?: string;
 }) {
   await requireAdmin();
-  const supabase = getSupabaseAdmin();
 
   const normalizedSlug = input.slug
     .toLowerCase()
@@ -45,6 +67,22 @@ export async function createClientAction(input: {
     return { error: "Business name and a valid URL slug are required." };
   }
 
+  if (!isSupabaseAdminConfigured()) {
+    const created = demoCreateClient({
+      business_name: input.business_name.trim(),
+      slug: normalizedSlug,
+      industry: input.industry?.trim() || null,
+      tagline: input.tagline?.trim() || null,
+      phone_number: input.phone_number?.trim() || null,
+      whatsapp_display_number:
+        input.whatsapp_display_number?.replace(/[^\d]/g, "") || null,
+      primary_color: input.primary_color || "#2563EB",
+    });
+    revalidatePath("/admin");
+    return { id: created.id };
+  }
+
+  const supabase = getSupabaseAdmin();
   const { data, error } = await supabase
     .from("clients")
     .insert({
@@ -100,7 +138,6 @@ export async function updateClientAction(
   }
 ) {
   await requireAdmin();
-  const supabase = getSupabaseAdmin();
 
   const cleanUpdates: Record<string, unknown> = { ...updates };
   if (typeof cleanUpdates.custom_domain === "string") {
@@ -116,6 +153,15 @@ export async function updateClientAction(
       cleanUpdates.whatsapp_access_token.trim() || null;
   }
 
+  if (!isSupabaseAdminConfigured()) {
+    demoUpdateClient(clientId, cleanUpdates);
+    revalidatePath("/admin");
+    revalidatePath(`/admin/clients/${clientId}`);
+    if (updates.slug) revalidatePath(`/s/${updates.slug}`);
+    return { ok: true };
+  }
+
+  const supabase = getSupabaseAdmin();
   const { error } = await supabase
     .from("clients")
     .update(cleanUpdates as never)
@@ -131,6 +177,14 @@ export async function updateClientAction(
 
 export async function resetMonthlyUsageAction(clientId: string) {
   await requireAdmin();
+
+  if (!isSupabaseAdminConfigured()) {
+    demoUpdateClient(clientId, { monthly_messages_used: 0 });
+    revalidatePath("/admin");
+    revalidatePath(`/admin/clients/${clientId}`);
+    return { ok: true };
+  }
+
   const supabase = getSupabaseAdmin();
   const { error } = await supabase
     .from("clients")
@@ -145,6 +199,13 @@ export async function resetMonthlyUsageAction(clientId: string) {
 
 export async function deleteClientAction(clientId: string) {
   await requireAdmin();
+
+  if (!isSupabaseAdminConfigured()) {
+    demoDeleteClient(clientId);
+    revalidatePath("/admin");
+    return { ok: true };
+  }
+
   const supabase = getSupabaseAdmin();
   const { error } = await supabase.from("clients").delete().eq("id", clientId);
   if (error) return { error: error.message };
@@ -170,7 +231,6 @@ export async function upsertServiceAction(input: {
   sort_order?: number;
 }) {
   await requireAdmin();
-  const supabase = getSupabaseAdmin();
 
   const payload = {
     client_id: input.client_id,
@@ -187,6 +247,13 @@ export async function upsertServiceAction(input: {
     sort_order: input.sort_order ?? 0,
   };
 
+  if (!isSupabaseAdminConfigured()) {
+    const data = demoUpsertService({ ...payload, id: input.id });
+    revalidatePath(`/admin/clients/${input.client_id}`);
+    return { data };
+  }
+
+  const supabase = getSupabaseAdmin();
   const query = input.id
     ? supabase.from("services").update(payload as never).eq("id", input.id).select("*").single()
     : supabase.from("services").insert(payload as never).select("*").single();
@@ -200,6 +267,13 @@ export async function upsertServiceAction(input: {
 
 export async function deleteServiceAction(serviceId: string, clientId: string) {
   await requireAdmin();
+
+  if (!isSupabaseAdminConfigured()) {
+    demoDeleteService(serviceId);
+    revalidatePath(`/admin/clients/${clientId}`);
+    return { ok: true };
+  }
+
   const supabase = getSupabaseAdmin();
   const { error } = await supabase.from("services").delete().eq("id", serviceId);
   if (error) return { error: error.message };
@@ -216,7 +290,6 @@ export async function upsertFaqAction(input: {
   answer: string;
 }) {
   await requireAdmin();
-  const supabase = getSupabaseAdmin();
 
   const payload = {
     client_id: input.client_id,
@@ -224,6 +297,13 @@ export async function upsertFaqAction(input: {
     answer: input.answer.trim(),
   };
 
+  if (!isSupabaseAdminConfigured()) {
+    const data = demoUpsertFaq({ ...payload, id: input.id });
+    revalidatePath(`/admin/clients/${input.client_id}`);
+    return { data };
+  }
+
+  const supabase = getSupabaseAdmin();
   const query = input.id
     ? supabase.from("faqs").update(payload as never).eq("id", input.id).select("*").single()
     : supabase.from("faqs").insert(payload as never).select("*").single();
@@ -237,6 +317,13 @@ export async function upsertFaqAction(input: {
 
 export async function deleteFaqAction(faqId: string, clientId: string) {
   await requireAdmin();
+
+  if (!isSupabaseAdminConfigured()) {
+    demoDeleteFaq(faqId);
+    revalidatePath(`/admin/clients/${clientId}`);
+    return { ok: true };
+  }
+
   const supabase = getSupabaseAdmin();
   const { error } = await supabase.from("faqs").delete().eq("id", faqId);
   if (error) return { error: error.message };
@@ -255,7 +342,6 @@ export async function upsertReviewAction(input: {
   review_date?: string | null;
 }) {
   await requireAdmin();
-  const supabase = getSupabaseAdmin();
 
   const payload = {
     client_id: input.client_id,
@@ -265,6 +351,13 @@ export async function upsertReviewAction(input: {
     review_date: input.review_date?.trim() || null,
   };
 
+  if (!isSupabaseAdminConfigured()) {
+    const data = demoUpsertReview({ ...payload, id: input.id });
+    revalidatePath(`/admin/clients/${input.client_id}`);
+    return { data };
+  }
+
+  const supabase = getSupabaseAdmin();
   const query = input.id
     ? supabase.from("reviews").update(payload as never).eq("id", input.id).select("*").single()
     : supabase.from("reviews").insert(payload as never).select("*").single();
@@ -278,6 +371,13 @@ export async function upsertReviewAction(input: {
 
 export async function deleteReviewAction(reviewId: string, clientId: string) {
   await requireAdmin();
+
+  if (!isSupabaseAdminConfigured()) {
+    demoDeleteReview(reviewId);
+    revalidatePath(`/admin/clients/${clientId}`);
+    return { ok: true };
+  }
+
   const supabase = getSupabaseAdmin();
   const { error } = await supabase.from("reviews").delete().eq("id", reviewId);
   if (error) return { error: error.message };
@@ -293,8 +393,19 @@ export async function toggleConversationPauseAction(
   paused: boolean
 ) {
   await requireAdmin();
-  const supabase = getSupabaseAdmin();
 
+  if (!isSupabaseAdminConfigured()) {
+    demoUpdateConversation(conversationId, {
+      bot_paused: paused,
+      bot_paused_until: paused
+        ? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+        : null,
+    });
+    revalidatePath(`/admin/clients/${clientId}/chats`);
+    return { ok: true };
+  }
+
+  const supabase = getSupabaseAdmin();
   const { error } = await supabase
     .from("conversations")
     .update({

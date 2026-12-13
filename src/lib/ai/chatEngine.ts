@@ -1,5 +1,16 @@
 import { z } from "zod";
-import { getSupabaseAdmin } from "@/lib/supabase/admin";
+import { getSupabaseAdmin, isSupabaseAdminConfigured } from "@/lib/supabase/admin";
+import {
+  demoAppendMessages,
+  demoFindMessageByExternalId,
+  demoGetClientById,
+  demoGetFaqs,
+  demoGetMessagesByConversation,
+  demoGetServices,
+  demoIncrementClientUsage,
+  demoUpdateConversation,
+  demoUpsertConversation,
+} from "@/lib/demoStore";
 import { getAIProvider, type ConversationTurn } from "@/lib/ai/provider";
 import { buildWhatsAppLink, formatBusinessHoursLabel, formatServicePrice } from "@/lib/utils";
 import type { ChatChannel, Client, Conversation, Faq, Message, Service } from "@/types/database";
@@ -123,14 +134,164 @@ function buildFallbackContactMessage(client: Client): string {
 
 /**
  * Channel-agnostic AI chat brain shared across Web Widget and WhatsApp Cloud API.
+ * Uses Supabase when configured, or falls back to the file-backed demoStore.
  */
 export async function processIncomingMessage(
   rawInput: IncomingMessageInput
 ): Promise<ProcessMessageResult> {
   const input = incomingMessageSchema.parse(rawInput);
+  const useSupabase = isSupabaseAdminConfigured();
+
+  if (!useSupabase) {
+    if (input.externalMessageId) {
+      const existing = demoFindMessageByExternalId(input.externalMessageId);
+      if (existing) {
+        return {
+          replyText: null,
+          handoffTriggered: false,
+          whatsappFallbackUrl: null,
+          conversationId: existing.conversation_id,
+          skipped: true,
+          skipReason: "duplicate",
+        };
+      }
+    }
+
+    const client = demoGetClientById(input.clientId);
+    if (!client) throw new Error(`Client not found for id=${input.clientId}`);
+
+    const whatsappFallbackUrl = buildWhatsAppLink(
+      client.whatsapp_display_number,
+      `Hi ${client.business_name}, I have a question: ${input.userMessage.slice(0, 200)}`
+    );
+
+    if (
+      !input.isSimulation &&
+      (!client.is_active || client.monthly_messages_used >= client.monthly_message_limit)
+    ) {
+      return {
+        replyText: buildFallbackContactMessage(client),
+        handoffTriggered: true,
+        whatsappFallbackUrl,
+        conversationId: null,
+      };
+    }
+
+    let conversation: Conversation | null = null;
+    if (!input.isSimulation) {
+      conversation = demoUpsertConversation({
+        clientId: client.id,
+        channel: input.channel,
+        externalUserId: input.externalUserId,
+        customerName: input.customerName,
+      });
+
+      const isPauseActive =
+        conversation.bot_paused &&
+        (!conversation.bot_paused_until ||
+          new Date(conversation.bot_paused_until).getTime() > Date.now());
+
+      if (conversation.bot_paused && !isPauseActive) {
+        demoUpdateConversation(conversation.id, {
+          bot_paused: false,
+          bot_paused_until: null,
+        });
+        conversation.bot_paused = false;
+      }
+
+      if (isPauseActive) {
+        demoAppendMessages([
+          {
+            conversation_id: conversation.id,
+            client_id: client.id,
+            role: "user",
+            content: input.userMessage,
+            external_message_id: input.externalMessageId ?? null,
+          },
+        ]);
+        demoUpdateConversation(conversation.id, {
+          last_message_at: new Date().toISOString(),
+        });
+        return {
+          replyText: null,
+          handoffTriggered: false,
+          whatsappFallbackUrl,
+          conversationId: conversation.id,
+          skipped: true,
+          skipReason: "bot_paused",
+        };
+      }
+    }
+
+    const services = demoGetServices(client.id);
+    const faqs = demoGetFaqs(client.id);
+    const recentMessages: ConversationTurn[] = conversation
+      ? demoGetMessagesByConversation(conversation.id)
+          .slice(-10)
+          .map((m) => ({
+            role: m.role === "user" ? "user" : "assistant",
+            content: m.content,
+          }))
+      : [];
+
+    const systemPrompt = buildSystemPrompt({
+      client,
+      services,
+      faqs,
+      channel: input.channel,
+    });
+
+    const provider = getAIProvider();
+    const aiResult = await provider.generateReply({
+      systemPrompt,
+      history: recentMessages,
+      userMessage: input.userMessage,
+    });
+
+    if (!input.isSimulation && conversation) {
+      demoAppendMessages([
+        {
+          conversation_id: conversation.id,
+          client_id: client.id,
+          role: "user",
+          content: input.userMessage,
+          external_message_id: input.externalMessageId ?? null,
+          tokens_used: 0,
+        },
+        {
+          conversation_id: conversation.id,
+          client_id: client.id,
+          role: "assistant",
+          content: aiResult.replyText,
+          external_message_id: null,
+          tokens_used: aiResult.tokensUsed,
+        },
+      ]);
+
+      demoUpdateConversation(conversation.id, {
+        last_message_at: new Date().toISOString(),
+        ...(aiResult.requestHumanHandoff && input.channel === "whatsapp"
+          ? {
+              bot_paused: true,
+              bot_paused_until: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+            }
+          : {}),
+      });
+
+      demoIncrementClientUsage(client.id, 1);
+    }
+
+    return {
+      replyText: aiResult.replyText,
+      handoffTriggered: aiResult.requestHumanHandoff,
+      whatsappFallbackUrl,
+      conversationId: conversation?.id ?? null,
+    };
+  }
+
+  // --- Supabase Production Path ---
   const supabase = getSupabaseAdmin();
 
-  // 1. Deduplication check (prevents duplicate replies from Meta webhook retries)
   if (input.externalMessageId) {
     const { data: existingMsg } = await supabase
       .from("messages")
@@ -150,7 +311,6 @@ export async function processIncomingMessage(
     }
   }
 
-  // 2. Client & Quota Check
   const { data: clientData, error: clientError } = await supabase
     .from("clients")
     .select("*")
@@ -179,7 +339,6 @@ export async function processIncomingMessage(
     };
   }
 
-  // 3. Conversation Lookup / Upsert
   let conversation: Conversation | null = null;
   if (!input.isSimulation) {
     const { data: existingConv } = await supabase
@@ -192,7 +351,6 @@ export async function processIncomingMessage(
 
     if (existingConv) {
       conversation = existingConv as unknown as Conversation;
-      // Update customer_name if newly learned
       if (input.customerName && !conversation.customer_name) {
         await supabase
           .from("conversations")
@@ -218,14 +376,12 @@ export async function processIncomingMessage(
       conversation = newConv as unknown as Conversation;
     }
 
-    // Check if human takeover (bot_paused) is active and not expired
     const isPauseActive =
       conversation.bot_paused &&
       (!conversation.bot_paused_until ||
         new Date(conversation.bot_paused_until).getTime() > Date.now());
 
     if (conversation.bot_paused && !isPauseActive) {
-      // Auto-resume expired pause
       await supabase
         .from("conversations")
         .update({ bot_paused: false, bot_paused_until: null } as never)
@@ -234,7 +390,6 @@ export async function processIncomingMessage(
     }
 
     if (isPauseActive) {
-      // Log incoming user message so admin sees it, but DO NOT generate an AI reply
       await supabase.from("messages").insert({
         conversation_id: conversation.id,
         client_id: client.id,
@@ -259,7 +414,6 @@ export async function processIncomingMessage(
     }
   }
 
-  // 4. Load Context (services, faqs, and last 10 messages)
   const [servicesRes, faqsRes, historyRes] = await Promise.all([
     supabase
       .from("services")
@@ -286,7 +440,6 @@ export async function processIncomingMessage(
       content: m.content,
     }));
 
-  // 5. Dynamic System Prompt Construction
   const systemPrompt = buildSystemPrompt({
     client,
     services,
@@ -294,7 +447,6 @@ export async function processIncomingMessage(
     channel: input.channel,
   });
 
-  // 6. Call LLM & Persist
   const provider = getAIProvider();
   const aiResult = await provider.generateReply({
     systemPrompt,
@@ -328,7 +480,6 @@ export async function processIncomingMessage(
       last_message_at: nowIso,
     };
 
-    // On WhatsApp, automatically pause the bot for 24h when human handoff is triggered
     if (aiResult.requestHumanHandoff && input.channel === "whatsapp") {
       convUpdate.bot_paused = true;
       convUpdate.bot_paused_until = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
@@ -339,7 +490,6 @@ export async function processIncomingMessage(
       .update(convUpdate as never)
       .eq("id", conversation.id);
 
-    // Atomically increment monthly_messages_used
     await supabase.rpc("increment_client_messages_used", {
       p_client_id: client.id,
       p_amount: 1,

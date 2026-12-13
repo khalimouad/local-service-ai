@@ -7,7 +7,8 @@ import {
   PauseCircle,
   Smartphone,
 } from "lucide-react";
-import { getSupabaseAdmin } from "@/lib/supabase/admin";
+import { getSupabaseAdmin, isSupabaseAdminConfigured } from "@/lib/supabase/admin";
+import { demoListClients } from "@/lib/demoStore";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { NewClientModal } from "@/components/admin/NewClientModal";
@@ -16,14 +17,21 @@ import type { Client } from "@/types/database";
 export const dynamic = "force-dynamic";
 
 export default async function AdminOverviewPage() {
-  const supabase = getSupabaseAdmin();
+  let clients: Client[] = [];
+  let errorMsg: string | null = null;
 
-  const { data: clientsData, error } = await supabase
-    .from("clients")
-    .select("*")
-    .order("created_at", { ascending: false });
+  if (!isSupabaseAdminConfigured()) {
+    clients = demoListClients();
+  } else {
+    const supabase = getSupabaseAdmin();
+    const { data: clientsData, error } = await supabase
+      .from("clients")
+      .select("*")
+      .order("created_at", { ascending: false });
 
-  const clients = (clientsData ?? []) as unknown as Client[];
+    if (error) errorMsg = error.message;
+    clients = (clientsData ?? []) as unknown as Client[];
+  }
 
   const totalMessages = clients.reduce((sum, c) => sum + c.monthly_messages_used, 0);
   const activeCount = clients.filter((c) => c.is_active).length;
@@ -81,9 +89,9 @@ export default async function AdminOverviewPage() {
         </Card>
       </div>
 
-      {error && (
+      {errorMsg && (
         <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-          Failed to load clients: {error.message}
+          Failed to load clients: {errorMsg}
         </div>
       )}
 
@@ -92,8 +100,7 @@ export default async function AdminOverviewPage() {
         <Card className="p-10 text-center">
           <p className="text-base font-semibold text-slate-800">No clients yet</p>
           <p className="mt-1 text-sm text-slate-500">
-            Run <code className="rounded bg-slate-100 px-1.5 py-0.5">supabase/seed.sql</code> or click
-            &ldquo;New Client&rdquo; above to launch your first local business site.
+            Click &ldquo;New Client&rdquo; above to launch your first local business site.
           </p>
         </Card>
       ) : (

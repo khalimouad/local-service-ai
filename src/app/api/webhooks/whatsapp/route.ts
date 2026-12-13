@@ -1,5 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { getSupabaseAdmin } from "@/lib/supabase/admin";
+import { getSupabaseAdmin, isSupabaseAdminConfigured } from "@/lib/supabase/admin";
+import {
+  demoAppendMessages,
+  demoFindMessageByExternalId,
+  demoGetClientByWhatsAppPhoneId,
+  demoUpdateConversation,
+  demoUpsertConversation,
+} from "@/lib/demoStore";
 import { processIncomingMessage } from "@/lib/ai/chatEngine";
 import { sendWhatsAppTextMessage, verifyMetaSignature } from "@/lib/whatsapp/cloudApi";
 import type { Client } from "@/types/database";

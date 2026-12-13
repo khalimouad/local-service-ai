@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { isSupabaseConfigured } from "@/lib/supabase/admin";
 import { processIncomingMessage } from "@/lib/ai/chatEngine";
 
 const simulateSchema = z.object({
@@ -11,13 +12,18 @@ const simulateSchema = z.object({
 
 export async function POST(request: NextRequest) {
   try {
-    const supabase = await createSupabaseServerClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    let simUserId = "demo-admin";
 
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    if (isSupabaseConfigured()) {
+      const supabase = await createSupabaseServerClient();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
+      if (!user) {
+        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      }
+      simUserId = user.id;
     }
 
     const body = await request.json();
@@ -29,7 +35,7 @@ export async function POST(request: NextRequest) {
     const result = await processIncomingMessage({
       clientId: parsed.data.clientId,
       channel: parsed.data.channel,
-      externalUserId: `admin-sim-${user.id}`,
+      externalUserId: `admin-sim-${simUserId}`,
       userMessage: parsed.data.message,
       isSimulation: true,
     });
@@ -41,7 +47,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error("[POST /api/admin/simulate] Error:", error);
     return NextResponse.json(
-      { error: "Simulation failed. Check GEMINI_API_KEY and Supabase configuration." },
+      { error: "Simulation failed. Check server logs for details." },
       { status: 500 }
     );
   }

@@ -2,6 +2,20 @@ import { createClient } from "@supabase/supabase-js";
 
 let adminClient: ReturnType<typeof createClient> | null = null;
 
+export function isSupabaseConfigured(): boolean {
+  return Boolean(
+    process.env.NEXT_PUBLIC_SUPABASE_URL &&
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+  );
+}
+
+export function isSupabaseAdminConfigured(): boolean {
+  return Boolean(
+    process.env.NEXT_PUBLIC_SUPABASE_URL &&
+      process.env.SUPABASE_SERVICE_ROLE_KEY
+  );
+}
+
 /**
  * Server-only Supabase client using the Service Role Key (bypasses RLS).
  * NEVER import this module into Client Components.
@@ -26,11 +40,4 @@ export function getSupabaseAdmin() {
   });
 
   return adminClient;
-}
-
-export function isSupabaseConfigured(): boolean {
-  return Boolean(
-    process.env.NEXT_PUBLIC_SUPABASE_URL &&
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
-  );
 }

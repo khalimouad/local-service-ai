@@ -1,4 +1,11 @@
-import { getSupabaseAdmin } from "@/lib/supabase/admin";
+import { getSupabaseAdmin, isSupabaseAdminConfigured } from "@/lib/supabase/admin";
+import {
+  demoGetClientByCustomDomain,
+  demoGetClientBySlug,
+  demoGetFaqs,
+  demoGetReviews,
+  demoGetServices,
+} from "@/lib/demoStore";
 import type { ClientStorefrontData, Faq, PublicClient, Review, Service } from "@/types/database";
 
 const PUBLIC_CLIENT_COLUMNS = [
@@ -22,6 +29,38 @@ const PUBLIC_CLIENT_COLUMNS = [
 ].join(", ");
 
 export async function getStorefrontBySlug(slug: string): Promise<ClientStorefrontData | null> {
+  if (!isSupabaseAdminConfigured()) {
+    const client = demoGetClientBySlug(slug, true);
+    if (!client) return null;
+
+    const publicClient: PublicClient = {
+      id: client.id,
+      slug: client.slug,
+      custom_domain: client.custom_domain,
+      business_name: client.business_name,
+      tagline: client.tagline,
+      industry: client.industry,
+      description: client.description,
+      logo_url: client.logo_url,
+      hero_image_url: client.hero_image_url,
+      primary_color: client.primary_color,
+      phone_number: client.phone_number,
+      whatsapp_display_number: client.whatsapp_display_number,
+      address: client.address,
+      google_maps_embed_url: client.google_maps_embed_url,
+      business_hours: client.business_hours,
+      default_language: client.default_language,
+      is_active: client.is_active,
+    };
+
+    return {
+      client: publicClient,
+      services: demoGetServices(client.id),
+      faqs: demoGetFaqs(client.id),
+      reviews: demoGetReviews(client.id),
+    };
+  }
+
   const supabase = getSupabaseAdmin();
 
   const { data: clientData, error } = await supabase
@@ -53,6 +92,10 @@ export async function getStorefrontBySlug(slug: string): Promise<ClientStorefron
 }
 
 export async function getSlugByCustomDomain(hostname: string): Promise<string | null> {
+  if (!isSupabaseAdminConfigured()) {
+    return demoGetClientByCustomDomain(hostname)?.slug ?? null;
+  }
+
   const supabase = getSupabaseAdmin();
   const normalized = hostname.toLowerCase().replace(/^www\./, "");
 

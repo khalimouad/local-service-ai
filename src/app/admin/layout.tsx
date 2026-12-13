@@ -2,6 +2,7 @@ import React from "react";
 import Link from "next/link";
 import { Bot, LayoutDashboard, LogOut } from "lucide-react";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { isSupabaseConfigured } from "@/lib/supabase/admin";
 import { signOutAction } from "@/app/admin/actions";
 
 export default async function AdminLayout({
@@ -9,15 +10,19 @@ export default async function AdminLayout({
 }: {
   children: React.ReactNode;
 }) {
-  let userEmail: string | null = null;
-  try {
-    const supabase = await createSupabaseServerClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    userEmail = user?.email ?? null;
-  } catch {
-    // Allow login page to render even if env vars are not yet configured
+  const supabaseReady = isSupabaseConfigured();
+  let userEmail: string | null = supabaseReady ? null : "Demo Showcase Mode";
+
+  if (supabaseReady) {
+    try {
+      const supabase = await createSupabaseServerClient();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      userEmail = user?.email ?? null;
+    } catch {
+      // Allow login page to render even if env vars are not yet configured
+    }
   }
 
   return (
@@ -47,14 +52,16 @@ export default async function AdminLayout({
             </div>
 
             <div className="flex items-center gap-3">
-              <span className="hidden text-xs text-slate-500 sm:inline">{userEmail}</span>
+              <span className="hidden rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-700 sm:inline">
+                {userEmail}
+              </span>
               <form action={signOutAction}>
                 <button
                   type="submit"
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
                 >
                   <LogOut className="h-3.5 w-3.5" />
-                  Sign out
+                  {supabaseReady ? "Sign out" : "Exit Demo"}
                 </button>
               </form>
             </div>
