@@ -123,6 +123,8 @@ export function demoCreateClient(input: Partial<Client> & { business_name: strin
       sun: "Closed",
     },
     default_language: input.default_language || "en",
+    ai_provider: input.ai_provider || "auto",
+    ai_model: input.ai_model ?? null,
     ai_tone: input.ai_tone || "friendly, concise, professional",
     custom_system_instructions: input.custom_system_instructions ?? null,
     is_active: input.is_active ?? true,

@@ -131,6 +131,8 @@ export async function updateClientAction(
     google_maps_embed_url?: string | null;
     business_hours?: BusinessHours;
     default_language?: string;
+    ai_provider?: string | null;
+    ai_model?: string | null;
     ai_tone?: string;
     custom_system_instructions?: string | null;
     is_active?: boolean;

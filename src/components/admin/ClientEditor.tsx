@@ -37,12 +37,14 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { Client, Faq, PriceType, Review, Service } from "@/types/database";
+import { PROVIDER_MODEL_OPTIONS, type AIProviderId } from "@/lib/ai/provider";
 
 interface ClientEditorProps {
   client: Client;
   initialServices: Service[];
   initialFaqs: Faq[];
   initialReviews: Review[];
+  configuredProviders: Record<Exclude<AIProviderId, "auto">, boolean>;
 }
 
 export function ClientEditor({
@@ -50,6 +52,7 @@ export function ClientEditor({
   initialServices,
   initialFaqs,
   initialReviews,
+  configuredProviders,
 }: ClientEditorProps) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
@@ -78,6 +81,10 @@ export function ClientEditor({
 
   // --- AI & WhatsApp State ---
   const [defaultLanguage, setDefaultLanguage] = useState(client.default_language || "en");
+  const [aiProvider, setAiProvider] = useState<AIProviderId>(
+    (client.ai_provider as AIProviderId) || "auto"
+  );
+  const [aiModel, setAiModel] = useState(client.ai_model || "");
   const [aiTone, setAiTone] = useState(client.ai_tone || "");
   const [customInstructions, setCustomInstructions] = useState(
     client.custom_system_instructions || ""
@@ -117,7 +124,13 @@ export function ClientEditor({
   const [simInput, setSimInput] = useState("");
   const [simLoading, setSimLoading] = useState(false);
   const [simMessages, setSimMessages] = useState<
-    Array<{ role: "user" | "assistant"; content: string; handoff?: boolean }>
+    Array<{
+      role: "user" | "assistant";
+      content: string;
+      handoff?: boolean;
+      providerUsed?: string;
+      modelUsed?: string;
+    }>
   >([]);
 
   function showToast(msg: string) {
@@ -166,6 +179,8 @@ export function ClientEditor({
     startTransition(async () => {
       const res = await updateClientAction(client.id, {
         default_language: defaultLanguage,
+        ai_provider: aiProvider,
+        ai_model: aiModel.trim() || null,
         ai_tone: aiTone,
         custom_system_instructions: customInstructions || null,
         monthly_message_limit: Math.max(0, Number(monthlyLimit) || 1500),
@@ -390,6 +405,8 @@ export function ClientEditor({
       const data = (await res.json()) as {
         replyText?: string;
         handoffTriggered?: boolean;
+        providerUsed?: string;
+        modelUsed?: string;
         error?: string;
       };
 
@@ -399,6 +416,8 @@ export function ClientEditor({
           role: "assistant",
           content: data.replyText || data.error || "No reply returned.",
           handoff: data.handoffTriggered,
+          providerUsed: data.providerUsed,
+          modelUsed: data.modelUsed,
         },
       ]);
     } catch {
@@ -937,6 +956,108 @@ export function ClientEditor({
             </CardHeader>
             <CardContent>
               <form onSubmit={handleSaveAiWhatsapp} className="space-y-4">
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label className="text-sm font-semibold text-slate-900">
+                      AI Provider &amp; Model
+                    </Label>
+                    <div className="flex flex-wrap gap-1.5 text-[11px]">
+                      {(
+                        [
+                          ["deepseek", "DeepSeek"],
+                          ["openai", "OpenAI"],
+                          ["anthropic", "Claude"],
+                          ["gemini", "Gemini"],
+                        ] as const
+                      ).map(([key, label]) => (
+                        <span
+                          key={key}
+                          className={`rounded-full px-2 py-0.5 font-medium ${
+                            configuredProviders[key]
+                              ? "bg-emerald-100 text-emerald-700"
+                              : "bg-slate-200 text-slate-500"
+                          }`}
+                        >
+                          {label}: {configuredProviders[key] ? "Ready" : "No Key"}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label>Provider</Label>
+                      <select
+                        value={aiProvider}
+                        onChange={(e) => {
+                          const next = e.target.value as AIProviderId;
+                          setAiProvider(next);
+                          if (next === "auto") {
+                            setAiModel("");
+                          } else {
+                            setAiModel(PROVIDER_MODEL_OPTIONS[next][0]?.value || "");
+                          }
+                        }}
+                        className="flex h-10 w-full rounded-lg border border-input bg-white px-3 py-2 text-sm"
+                      >
+                        <option value="auto">Auto (First Configured Key)</option>
+                        <option value="deepseek">DeepSeek</option>
+                        <option value="openai">OpenAI (GPT)</option>
+                        <option value="anthropic">Claude (Anthropic)</option>
+                        <option value="gemini">Google Gemini</option>
+                      </select>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label>Model</Label>
+                      {aiProvider !== "auto" ? (
+                        <select
+                          value={
+                            PROVIDER_MODEL_OPTIONS[aiProvider].some(
+                              (m) => m.value === aiModel
+                            )
+                              ? aiModel
+                              : "__custom__"
+                          }
+                          onChange={(e) => {
+                            if (e.target.value !== "__custom__") {
+                              setAiModel(e.target.value);
+                            }
+                          }}
+                          className="flex h-10 w-full rounded-lg border border-input bg-white px-3 py-2 text-sm"
+                        >
+                          {PROVIDER_MODEL_OPTIONS[aiProvider].map((m) => (
+                            <option key={m.value} value={m.value}>
+                              {m.label}
+                            </option>
+                          ))}
+                          <option value="__custom__">Custom Model ID…</option>
+                        </select>
+                      ) : (
+                        <Input
+                          disabled
+                          value="Automatic default model"
+                          className="bg-slate-100 text-slate-500"
+                        />
+                      )}
+                    </div>
+                  </div>
+
+                  {aiProvider !== "auto" && (
+                    <div className="space-y-1">
+                      <Label className="text-xs text-slate-600">
+                        Active Model ID (editable)
+                      </Label>
+                      <Input
+                        value={aiModel}
+                        onChange={(e) => setAiModel(e.target.value)}
+                        placeholder={PROVIDER_MODEL_OPTIONS[aiProvider][0]?.value}
+                        className="bg-white font-mono text-xs"
+                      />
+                    </div>
+                  )}
+                </div>
+
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div className="space-y-1.5">
                     <Label>Default Language</Label>
@@ -1081,8 +1202,14 @@ export function ClientEditor({
                     >
                       {m.content}
                     </div>
+                    {m.role === "assistant" && m.providerUsed && (
+                      <span className="mt-1 text-[10px] font-medium text-slate-400">
+                        Powered by {m.providerUsed}
+                        {m.modelUsed ? ` (${m.modelUsed})` : ""}
+                      </span>
+                    )}
                     {m.handoff && (
-                      <span className="mt-1 text-[10px] font-semibold text-amber-600">
+                      <span className="mt-0.5 text-[10px] font-semibold text-amber-600">
                         ⚡ Human handoff signal triggered
                       </span>
                     )}

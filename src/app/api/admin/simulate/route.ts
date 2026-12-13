@@ -43,12 +43,15 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       replyText: result.replyText,
       handoffTriggered: result.handoffTriggered,
+      providerUsed: result.providerUsed,
+      modelUsed: result.modelUsed,
     });
   } catch (error) {
     console.error("[POST /api/admin/simulate] Error:", error);
-    return NextResponse.json(
-      { error: "Simulation failed. Check server logs for details." },
-      { status: 500 }
-    );
+    const message =
+      error instanceof Error
+        ? error.message
+        : "Simulation failed. Check server logs for details.";
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }

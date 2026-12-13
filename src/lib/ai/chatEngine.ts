@@ -33,6 +33,8 @@ export interface ProcessMessageResult {
   handoffTriggered: boolean;
   whatsappFallbackUrl: string | null;
   conversationId: string | null;
+  providerUsed?: string;
+  modelUsed?: string;
   skipped?: boolean;
   skipReason?: "duplicate" | "bot_paused";
 }
@@ -241,7 +243,7 @@ export async function processIncomingMessage(
       channel: input.channel,
     });
 
-    const provider = getAIProvider();
+    const provider = getAIProvider(client.ai_provider, client.ai_model);
     const aiResult = await provider.generateReply({
       systemPrompt,
       history: recentMessages,
@@ -286,6 +288,8 @@ export async function processIncomingMessage(
       handoffTriggered: aiResult.requestHumanHandoff,
       whatsappFallbackUrl,
       conversationId: conversation?.id ?? null,
+      providerUsed: aiResult.providerUsed,
+      modelUsed: aiResult.modelUsed,
     };
   }
 
@@ -447,7 +451,7 @@ export async function processIncomingMessage(
     channel: input.channel,
   });
 
-  const provider = getAIProvider();
+  const provider = getAIProvider(client.ai_provider, client.ai_model);
   const aiResult = await provider.generateReply({
     systemPrompt,
     history: recentMessages,
@@ -501,5 +505,7 @@ export async function processIncomingMessage(
     handoffTriggered: aiResult.requestHumanHandoff,
     whatsappFallbackUrl,
     conversationId: conversation?.id ?? null,
+    providerUsed: aiResult.providerUsed,
+    modelUsed: aiResult.modelUsed,
   };
 }

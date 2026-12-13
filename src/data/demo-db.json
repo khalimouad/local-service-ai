@@ -23,6 +23,8 @@
         "sun": "Closed"
       },
       "default_language": "en",
+      "ai_provider": "auto",
+      "ai_model": null,
       "ai_tone": "friendly, concise, helpful, local-shop professional",
       "custom_system_instructions": "Always mention that walk-ins are welcome with no appointment needed. Remind customers that diagnostics are free if they proceed with the repair.",
       "is_active": true,

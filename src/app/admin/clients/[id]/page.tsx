@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { getSupabaseAdmin, isSupabaseAdminConfigured } from "@/lib/supabase/admin";
+import { getConfiguredProvidersStatus } from "@/lib/ai/provider";
 import {
   demoGetClientById,
   demoGetFaqs,
@@ -17,6 +18,7 @@ interface PageProps {
 
 export default async function AdminClientDetailPage({ params }: PageProps) {
   const { id } = await params;
+  const configuredProviders = getConfiguredProvidersStatus();
 
   if (!isSupabaseAdminConfigured()) {
     const client = demoGetClientById(id);
@@ -28,6 +30,7 @@ export default async function AdminClientDetailPage({ params }: PageProps) {
         initialServices={demoGetServices(id)}
         initialFaqs={demoGetFaqs(id)}
         initialReviews={demoGetReviews(id)}
+        configuredProviders={configuredProviders}
       />
     );
   }
@@ -60,6 +63,7 @@ export default async function AdminClientDetailPage({ params }: PageProps) {
       initialServices={(servicesRes.data ?? []) as unknown as Service[]}
       initialFaqs={(faqsRes.data ?? []) as unknown as Faq[]}
       initialReviews={(reviewsRes.data ?? []) as unknown as Review[]}
+      configuredProviders={configuredProviders}
     />
   );
 }

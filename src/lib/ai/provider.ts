@@ -1,5 +1,7 @@
 import { GoogleGenAI, Type } from "@google/genai";
 
+export type AIProviderId = "auto" | "deepseek" | "openai" | "anthropic" | "gemini";
+
 export interface ConversationTurn {
   role: "user" | "assistant";
   content: string;
@@ -17,25 +19,58 @@ export interface AIGenerateResponse {
   requestHumanHandoff: boolean;
   handoffReason?: string | null;
   tokensUsed: number;
+  providerUsed?: string;
+  modelUsed?: string;
 }
 
 /**
  * Swappable AI provider interface.
- * Implement this interface to swap Gemini, DeepSeek, OpenAI, or any other model.
+ * Implement this interface to swap Gemini, DeepSeek, OpenAI, Claude, or any other model.
  */
 export interface AIProvider {
+  readonly id: string;
+  readonly model: string;
   generateReply(request: AIGenerateRequest): Promise<AIGenerateResponse>;
 }
 
-const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash-lite";
-const DEFAULT_DEEPSEEK_MODEL = "deepseek-chat";
+export const PROVIDER_MODEL_OPTIONS: Record<
+  Exclude<AIProviderId, "auto">,
+  Array<{ value: string; label: string }>
+> = {
+  deepseek: [
+    { value: "deepseek-chat", label: "DeepSeek V3 (deepseek-chat)" },
+    { value: "deepseek-reasoner", label: "DeepSeek R1 (deepseek-reasoner)" },
+  ],
+  openai: [
+    { value: "gpt-4o-mini", label: "GPT-4o Mini (fast & affordable)" },
+    { value: "gpt-4o", label: "GPT-4o" },
+    { value: "gpt-4.1-mini", label: "GPT-4.1 Mini" },
+  ],
+  anthropic: [
+    { value: "claude-3-5-haiku-latest", label: "Claude 3.5 Haiku (fast)" },
+    { value: "claude-sonnet-4-20250514", label: "Claude Sonnet 4" },
+  ],
+  gemini: [
+    { value: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash-Lite (fast)" },
+    { value: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
+    { value: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
+  ],
+};
 
 function parseStructuredReply(
   rawText: string,
-  tokensUsed: number
+  tokensUsed: number,
+  providerUsed: string,
+  modelUsed: string
 ): AIGenerateResponse {
+  // Strip optional markdown code fences if a model wraps JSON
+  const cleaned = rawText
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+
   try {
-    const parsed = JSON.parse(rawText) as {
+    const parsed = JSON.parse(cleaned) as {
       replyText?: string;
       requestHumanHandoff?: boolean;
       handoffReason?: string;
@@ -49,6 +84,8 @@ function parseStructuredReply(
       requestHumanHandoff: Boolean(parsed.requestHumanHandoff),
       handoffReason: parsed.handoffReason || null,
       tokensUsed,
+      providerUsed,
+      modelUsed,
     };
   } catch {
     return {
@@ -58,15 +95,30 @@ function parseStructuredReply(
       requestHumanHandoff: false,
       handoffReason: null,
       tokensUsed,
+      providerUsed,
+      modelUsed,
     };
   }
 }
 
-class GeminiAIProvider implements AIProvider {
-  private client: GoogleGenAI;
-  private model: string;
+function appendJsonInstruction(systemPrompt: string): string {
+  return `${systemPrompt}
 
-  constructor(apiKey: string, model = DEFAULT_GEMINI_MODEL) {
+OUTPUT FORMAT (STRICT JSON):
+Respond ONLY with a valid JSON object using this exact shape:
+{
+  "replyText": "customer-facing reply string formatted for the active channel",
+  "requestHumanHandoff": false,
+  "handoffReason": ""
+}`;
+}
+
+class GeminiAIProvider implements AIProvider {
+  readonly id = "gemini";
+  readonly model: string;
+  private client: GoogleGenAI;
+
+  constructor(apiKey: string, model = "gemini-2.5-flash-lite") {
     this.client = new GoogleGenAI({ apiKey });
     this.model = model;
   }
@@ -119,31 +171,25 @@ class GeminiAIProvider implements AIProvider {
       (response.usageMetadata?.promptTokenCount ?? 0) +
         (response.usageMetadata?.candidatesTokenCount ?? 0);
 
-    return parseStructuredReply(rawText, tokensUsed);
+    return parseStructuredReply(rawText, tokensUsed, this.id, this.model);
   }
 }
 
-class DeepSeekAIProvider implements AIProvider {
+class OpenAICompatibleProvider implements AIProvider {
+  readonly id: string;
+  readonly model: string;
   private apiKey: string;
-  private model: string;
+  private endpoint: string;
 
-  constructor(apiKey: string, model = DEFAULT_DEEPSEEK_MODEL) {
+  constructor(id: string, endpoint: string, apiKey: string, model: string) {
+    this.id = id;
+    this.endpoint = endpoint;
     this.apiKey = apiKey;
     this.model = model;
   }
 
   async generateReply(request: AIGenerateRequest): Promise<AIGenerateResponse> {
-    const jsonSystemPrompt = `${request.systemPrompt}
-
-OUTPUT FORMAT (STRICT JSON):
-Respond ONLY with a valid JSON object using this exact shape:
-{
-  "replyText": "customer-facing reply string formatted for the active channel",
-  "requestHumanHandoff": false,
-  "handoffReason": ""
-}`;
-
-    const response = await fetch("https://api.deepseek.com/chat/completions", {
+    const response = await fetch(this.endpoint, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${this.apiKey}`,
@@ -154,7 +200,7 @@ Respond ONLY with a valid JSON object using this exact shape:
         temperature: request.temperature ?? 0.3,
         response_format: { type: "json_object" },
         messages: [
-          { role: "system", content: jsonSystemPrompt },
+          { role: "system", content: appendJsonInstruction(request.systemPrompt) },
           ...request.history.map((turn) => ({
             role: turn.role,
             content: turn.content,
@@ -166,7 +212,7 @@ Respond ONLY with a valid JSON object using this exact shape:
 
     if (!response.ok) {
       const errBody = await response.text().catch(() => "");
-      throw new Error(`DeepSeek API error (${response.status}): ${errBody}`);
+      throw new Error(`${this.id} API error (${response.status}): ${errBody}`);
     }
 
     const data = (await response.json()) as {
@@ -177,15 +223,69 @@ Respond ONLY with a valid JSON object using this exact shape:
     const rawText = data.choices?.[0]?.message?.content?.trim() || "";
     const tokensUsed = data.usage?.total_tokens ?? 0;
 
-    return parseStructuredReply(rawText, tokensUsed);
+    return parseStructuredReply(rawText, tokensUsed, this.id, this.model);
+  }
+}
+
+class AnthropicAIProvider implements AIProvider {
+  readonly id = "anthropic";
+  readonly model: string;
+  private apiKey: string;
+
+  constructor(apiKey: string, model = "claude-3-5-haiku-latest") {
+    this.apiKey = apiKey;
+    this.model = model;
+  }
+
+  async generateReply(request: AIGenerateRequest): Promise<AIGenerateResponse> {
+    const response = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "x-api-key": this.apiKey,
+        "anthropic-version": "2023-06-01",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: this.model,
+        max_tokens: 1024,
+        temperature: request.temperature ?? 0.3,
+        system: appendJsonInstruction(request.systemPrompt),
+        messages: [
+          ...request.history.map((turn) => ({
+            role: turn.role,
+            content: turn.content,
+          })),
+          { role: "user", content: request.userMessage },
+        ],
+      }),
+    });
+
+    if (!response.ok) {
+      const errBody = await response.text().catch(() => "");
+      throw new Error(`Anthropic API error (${response.status}): ${errBody}`);
+    }
+
+    const data = (await response.json()) as {
+      content?: Array<{ type: string; text?: string }>;
+      usage?: { input_tokens?: number; output_tokens?: number };
+    };
+
+    const rawText =
+      data.content?.find((c) => c.type === "text")?.text?.trim() || "";
+    const tokensUsed =
+      (data.usage?.input_tokens ?? 0) + (data.usage?.output_tokens ?? 0);
+
+    return parseStructuredReply(rawText, tokensUsed, this.id, this.model);
   }
 }
 
 /**
  * Deterministic demo provider used when no AI API key is configured yet.
- * Reads the live service & pricing table, hours, and FAQs injected into systemPrompt.
  */
 class DemoAIProvider implements AIProvider {
+  readonly id = "demo";
+  readonly model = "rule-based-fallback";
+
   async generateReply(request: AIGenerateRequest): Promise<AIGenerateResponse> {
     const q = request.userMessage.toLowerCase();
     const isWhatsApp = request.systemPrompt.includes("CHANNEL: WhatsApp");
@@ -199,8 +299,9 @@ class DemoAIProvider implements AIProvider {
     const phone = phoneMatch?.[1]?.trim() || "";
 
     const serviceSection =
-      request.systemPrompt.split("SERVICE & PRICING TABLE:\n")[1]?.split("\n\nFREQUENTLY ASKED QUESTIONS:")[0] ||
-      "";
+      request.systemPrompt
+        .split("SERVICE & PRICING TABLE:\n")[1]
+        ?.split("\n\nFREQUENTLY ASKED QUESTIONS:")[0] || "";
     const serviceLines = serviceSection
       .split("\n")
       .map((l) => l.replace(/^- /, "").trim())
@@ -214,18 +315,23 @@ class DemoAIProvider implements AIProvider {
         requestHumanHandoff: true,
         handoffReason: "Customer requested a human technician",
         tokensUsed: 0,
+        providerUsed: this.id,
+        modelUsed: this.model,
       };
     }
 
     if (/(hour|open|close|time|today|weekend|sunday|saturday)/.test(q)) {
       const hoursBlock =
-        request.systemPrompt.split("- Business Hours:\n")[1]?.split("\n\nSERVICE & PRICING TABLE:")[0] ||
-        "";
+        request.systemPrompt
+          .split("- Business Hours:\n")[1]
+          ?.split("\n\nSERVICE & PRICING TABLE:")[0] || "";
       return {
         replyText: `Here are our opening hours at ${bold(businessName)}:\n${hoursBlock}\n\nWalk-ins are welcome!`,
         requestHumanHandoff: false,
         handoffReason: null,
         tokensUsed: 0,
+        providerUsed: this.id,
+        modelUsed: this.model,
       };
     }
 
@@ -237,13 +343,19 @@ class DemoAIProvider implements AIProvider {
         requestHumanHandoff: false,
         handoffReason: null,
         tokensUsed: 0,
+        providerUsed: this.id,
+        modelUsed: this.model,
       };
     }
 
     const queryWords = q
       .replace(/[^a-z0-9\s]/g, " ")
       .split(/\s+/)
-      .filter((w) => w.length >= 3 && !["how", "much", "cost", "price", "for", "the", "and", "with"].includes(w));
+      .filter(
+        (w) =>
+          w.length >= 3 &&
+          !["how", "much", "cost", "price", "for", "the", "and", "with"].includes(w)
+      );
 
     const matchedServices = serviceLines.filter((line) => {
       const lower = line.toLowerCase();
@@ -251,8 +363,13 @@ class DemoAIProvider implements AIProvider {
     });
 
     if (matchedServices.length > 0) {
-      const top = matchedServices.slice(0, 3).map((s) => `• ${s}`).join("\n");
-      const isCustom = matchedServices.some((s) => s.toLowerCase().includes("custom quote"));
+      const top = matchedServices
+        .slice(0, 3)
+        .map((s) => `• ${s}`)
+        .join("\n");
+      const isCustom = matchedServices.some((s) =>
+        s.toLowerCase().includes("custom quote")
+      );
       return {
         replyText: `Here is what we have on our service menu:\n${top}${
           isCustom
@@ -262,16 +379,23 @@ class DemoAIProvider implements AIProvider {
         requestHumanHandoff: isCustom,
         handoffReason: isCustom ? "Custom quote requested" : null,
         tokensUsed: 0,
+        providerUsed: this.id,
+        modelUsed: this.model,
       };
     }
 
     if (/(price|prices|pricing|cost|quote|menu|repair|service)/.test(q)) {
-      const preview = serviceLines.slice(0, 4).map((s) => `• ${s}`).join("\n");
+      const preview = serviceLines
+        .slice(0, 4)
+        .map((s) => `• ${s}`)
+        .join("\n");
       return {
         replyText: `Here are some of our popular services at ${bold(businessName)}:\n${preview}\n\nWhich device model and issue can I help you quote?`,
         requestHumanHandoff: false,
         handoffReason: null,
         tokensUsed: 0,
+        providerUsed: this.id,
+        modelUsed: this.model,
       };
     }
 
@@ -280,46 +404,121 @@ class DemoAIProvider implements AIProvider {
       requestHumanHandoff: false,
       handoffReason: null,
       tokensUsed: 0,
+      providerUsed: this.id,
+      modelUsed: this.model,
     };
   }
 }
 
-let cachedProvider: AIProvider | null = null;
 const demoProvider = new DemoAIProvider();
 
-export function getAIProvider(): AIProvider {
-  const preferred = process.env.AI_PROVIDER?.toLowerCase();
+export function getConfiguredProvidersStatus(): Record<
+  Exclude<AIProviderId, "auto">,
+  boolean
+> {
+  return {
+    deepseek: Boolean(process.env.DEEPSEEK_API_KEY),
+    openai: Boolean(process.env.OPENAI_API_KEY),
+    anthropic: Boolean(process.env.ANTHROPIC_API_KEY),
+    gemini: Boolean(process.env.GEMINI_API_KEY),
+  };
+}
+
+export function getAIProvider(
+  preferredProvider?: string | null,
+  preferredModel?: string | null
+): AIProvider {
   const deepseekKey = process.env.DEEPSEEK_API_KEY;
+  const openaiKey = process.env.OPENAI_API_KEY;
+  const anthropicKey = process.env.ANTHROPIC_API_KEY;
   const geminiKey = process.env.GEMINI_API_KEY;
 
-  if (preferred === "gemini" && geminiKey) {
-    if (!cachedProvider) {
-      cachedProvider = new GeminiAIProvider(
-        geminiKey,
-        process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL
+  const choice = (
+    preferredProvider && preferredProvider !== "auto"
+      ? preferredProvider
+      : process.env.AI_PROVIDER || "auto"
+  ).toLowerCase();
+
+  if (choice === "deepseek") {
+    if (!deepseekKey) {
+      throw new Error(
+        "DeepSeek is selected for this client, but DEEPSEEK_API_KEY is not configured on the server."
       );
     }
-    return cachedProvider;
+    return new OpenAICompatibleProvider(
+      "deepseek",
+      "https://api.deepseek.com/chat/completions",
+      deepseekKey,
+      preferredModel || process.env.DEEPSEEK_MODEL || "deepseek-chat"
+    );
   }
 
+  if (choice === "openai") {
+    if (!openaiKey) {
+      throw new Error(
+        "OpenAI is selected for this client, but OPENAI_API_KEY is not configured on the server."
+      );
+    }
+    return new OpenAICompatibleProvider(
+      "openai",
+      "https://api.openai.com/v1/chat/completions",
+      openaiKey,
+      preferredModel || process.env.OPENAI_MODEL || "gpt-4o-mini"
+    );
+  }
+
+  if (choice === "anthropic") {
+    if (!anthropicKey) {
+      throw new Error(
+        "Claude (Anthropic) is selected for this client, but ANTHROPIC_API_KEY is not configured on the server."
+      );
+    }
+    return new AnthropicAIProvider(
+      anthropicKey,
+      preferredModel || process.env.ANTHROPIC_MODEL || "claude-3-5-haiku-latest"
+    );
+  }
+
+  if (choice === "gemini") {
+    if (!geminiKey) {
+      throw new Error(
+        "Google Gemini is selected for this client, but GEMINI_API_KEY is not configured on the server."
+      );
+    }
+    return new GeminiAIProvider(
+      geminiKey,
+      preferredModel || process.env.GEMINI_MODEL || "gemini-2.5-flash-lite"
+    );
+  }
+
+  // Auto mode: pick the first configured provider
   if (deepseekKey) {
-    if (!cachedProvider) {
-      cachedProvider = new DeepSeekAIProvider(
-        deepseekKey,
-        process.env.DEEPSEEK_MODEL || DEFAULT_DEEPSEEK_MODEL
-      );
-    }
-    return cachedProvider;
+    return new OpenAICompatibleProvider(
+      "deepseek",
+      "https://api.deepseek.com/chat/completions",
+      deepseekKey,
+      preferredModel || process.env.DEEPSEEK_MODEL || "deepseek-chat"
+    );
   }
-
   if (geminiKey) {
-    if (!cachedProvider) {
-      cachedProvider = new GeminiAIProvider(
-        geminiKey,
-        process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL
-      );
-    }
-    return cachedProvider;
+    return new GeminiAIProvider(
+      geminiKey,
+      preferredModel || process.env.GEMINI_MODEL || "gemini-2.5-flash-lite"
+    );
+  }
+  if (openaiKey) {
+    return new OpenAICompatibleProvider(
+      "openai",
+      "https://api.openai.com/v1/chat/completions",
+      openaiKey,
+      preferredModel || process.env.OPENAI_MODEL || "gpt-4o-mini"
+    );
+  }
+  if (anthropicKey) {
+    return new AnthropicAIProvider(
+      anthropicKey,
+      preferredModel || process.env.ANTHROPIC_MODEL || "claude-3-5-haiku-latest"
+    );
   }
 
   return demoProvider;
