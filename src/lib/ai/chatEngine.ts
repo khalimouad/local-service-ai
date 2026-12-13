@@ -243,7 +243,7 @@ export async function processIncomingMessage(
       channel: input.channel,
     });
 
-    const provider = getAIProvider(client.ai_provider, client.ai_model);
+    const provider = getAIProvider(client.ai_provider, client.ai_model, client.ai_api_key);
     const aiResult = await provider.generateReply({
       systemPrompt,
       history: recentMessages,
@@ -451,7 +451,7 @@ export async function processIncomingMessage(
     channel: input.channel,
   });
 
-  const provider = getAIProvider(client.ai_provider, client.ai_model);
+  const provider = getAIProvider(client.ai_provider, client.ai_model, client.ai_api_key);
   const aiResult = await provider.generateReply({
     systemPrompt,
     history: recentMessages,

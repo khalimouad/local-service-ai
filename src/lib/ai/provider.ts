@@ -38,8 +38,10 @@ export const PROVIDER_MODEL_OPTIONS: Record<
   Array<{ value: string; label: string }>
 > = {
   deepseek: [
-    { value: "deepseek-chat", label: "DeepSeek V3 (deepseek-chat)" },
-    { value: "deepseek-reasoner", label: "DeepSeek R1 (deepseek-reasoner)" },
+    { value: "deepseek-flash", label: "DeepSeek V4.1 Flash (deepseek-flash)" },
+    { value: "deepseek-v4-pro", label: "DeepSeek V4 Pro (deepseek-v4-pro)" },
+    { value: "deepseek-chat", label: "DeepSeek Chat (legacy alias)" },
+    { value: "deepseek-reasoner", label: "DeepSeek Reasoner (legacy alias)" },
   ],
   openai: [
     { value: "gpt-4o-mini", label: "GPT-4o Mini (fast & affordable)" },
@@ -426,12 +428,14 @@ export function getConfiguredProvidersStatus(): Record<
 
 export function getAIProvider(
   preferredProvider?: string | null,
-  preferredModel?: string | null
+  preferredModel?: string | null,
+  overrideApiKey?: string | null
 ): AIProvider {
-  const deepseekKey = process.env.DEEPSEEK_API_KEY;
-  const openaiKey = process.env.OPENAI_API_KEY;
-  const anthropicKey = process.env.ANTHROPIC_API_KEY;
-  const geminiKey = process.env.GEMINI_API_KEY;
+  const customKey = overrideApiKey?.trim() || null;
+  const deepseekKey = customKey || process.env.DEEPSEEK_API_KEY;
+  const openaiKey = customKey || process.env.OPENAI_API_KEY;
+  const anthropicKey = customKey || process.env.ANTHROPIC_API_KEY;
+  const geminiKey = customKey || process.env.GEMINI_API_KEY;
 
   const choice = (
     preferredProvider && preferredProvider !== "auto"
@@ -442,21 +446,21 @@ export function getAIProvider(
   if (choice === "deepseek") {
     if (!deepseekKey) {
       throw new Error(
-        "DeepSeek is selected for this client, but DEEPSEEK_API_KEY is not configured on the server."
+        "DeepSeek is selected, but no API key is set. Paste your key in Admin -> AI & WhatsApp -> API Key or set DEEPSEEK_API_KEY."
       );
     }
     return new OpenAICompatibleProvider(
       "deepseek",
       "https://api.deepseek.com/chat/completions",
       deepseekKey,
-      preferredModel || process.env.DEEPSEEK_MODEL || "deepseek-chat"
+      preferredModel || process.env.DEEPSEEK_MODEL || "deepseek-flash"
     );
   }
 
   if (choice === "openai") {
     if (!openaiKey) {
       throw new Error(
-        "OpenAI is selected for this client, but OPENAI_API_KEY is not configured on the server."
+        "OpenAI is selected, but no API key is set. Paste your key in Admin -> AI & WhatsApp -> API Key or set OPENAI_API_KEY."
       );
     }
     return new OpenAICompatibleProvider(
@@ -470,7 +474,7 @@ export function getAIProvider(
   if (choice === "anthropic") {
     if (!anthropicKey) {
       throw new Error(
-        "Claude (Anthropic) is selected for this client, but ANTHROPIC_API_KEY is not configured on the server."
+        "Claude (Anthropic) is selected, but no API key is set. Paste your key in Admin -> AI & WhatsApp -> API Key or set ANTHROPIC_API_KEY."
       );
     }
     return new AnthropicAIProvider(
@@ -482,7 +486,7 @@ export function getAIProvider(
   if (choice === "gemini") {
     if (!geminiKey) {
       throw new Error(
-        "Google Gemini is selected for this client, but GEMINI_API_KEY is not configured on the server."
+        "Google Gemini is selected, but no API key is set. Paste your key in Admin -> AI & WhatsApp -> API Key or set GEMINI_API_KEY."
       );
     }
     return new GeminiAIProvider(
@@ -492,31 +496,31 @@ export function getAIProvider(
   }
 
   // Auto mode: pick the first configured provider
-  if (deepseekKey) {
+  if (process.env.DEEPSEEK_API_KEY) {
     return new OpenAICompatibleProvider(
       "deepseek",
       "https://api.deepseek.com/chat/completions",
-      deepseekKey,
-      preferredModel || process.env.DEEPSEEK_MODEL || "deepseek-chat"
+      process.env.DEEPSEEK_API_KEY,
+      preferredModel || process.env.DEEPSEEK_MODEL || "deepseek-flash"
     );
   }
-  if (geminiKey) {
+  if (process.env.GEMINI_API_KEY) {
     return new GeminiAIProvider(
-      geminiKey,
+      process.env.GEMINI_API_KEY,
       preferredModel || process.env.GEMINI_MODEL || "gemini-2.5-flash-lite"
     );
   }
-  if (openaiKey) {
+  if (process.env.OPENAI_API_KEY) {
     return new OpenAICompatibleProvider(
       "openai",
       "https://api.openai.com/v1/chat/completions",
-      openaiKey,
+      process.env.OPENAI_API_KEY,
       preferredModel || process.env.OPENAI_MODEL || "gpt-4o-mini"
     );
   }
-  if (anthropicKey) {
+  if (process.env.ANTHROPIC_API_KEY) {
     return new AnthropicAIProvider(
-      anthropicKey,
+      process.env.ANTHROPIC_API_KEY,
       preferredModel || process.env.ANTHROPIC_MODEL || "claude-3-5-haiku-latest"
     );
   }

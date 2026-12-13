@@ -27,6 +27,7 @@ export interface Client {
   default_language: string;
   ai_provider?: string | null;
   ai_model?: string | null;
+  ai_api_key?: string | null;
   ai_tone: string;
   custom_system_instructions: string | null;
   is_active: boolean;

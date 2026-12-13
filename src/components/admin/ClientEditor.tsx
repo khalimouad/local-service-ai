@@ -16,6 +16,8 @@ import {
   ArrowDown,
   RotateCcw,
   Sparkles,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import {
   updateClientAction,
@@ -85,6 +87,8 @@ export function ClientEditor({
     (client.ai_provider as AIProviderId) || "auto"
   );
   const [aiModel, setAiModel] = useState(client.ai_model || "");
+  const [aiApiKey, setAiApiKey] = useState(client.ai_api_key || "");
+  const [showApiKey, setShowApiKey] = useState(false);
   const [aiTone, setAiTone] = useState(client.ai_tone || "");
   const [customInstructions, setCustomInstructions] = useState(
     client.custom_system_instructions || ""
@@ -181,6 +185,7 @@ export function ClientEditor({
         default_language: defaultLanguage,
         ai_provider: aiProvider,
         ai_model: aiModel.trim() || null,
+        ai_api_key: aiApiKey.trim() || null,
         ai_tone: aiTone,
         custom_system_instructions: customInstructions || null,
         monthly_message_limit: Math.max(0, Number(monthlyLimit) || 1500),
@@ -1044,16 +1049,48 @@ export function ClientEditor({
                   </div>
 
                   {aiProvider !== "auto" && (
-                    <div className="space-y-1">
-                      <Label className="text-xs text-slate-600">
-                        Active Model ID (editable)
-                      </Label>
-                      <Input
-                        value={aiModel}
-                        onChange={(e) => setAiModel(e.target.value)}
-                        placeholder={PROVIDER_MODEL_OPTIONS[aiProvider][0]?.value}
-                        className="bg-white font-mono text-xs"
-                      />
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <Label className="text-xs text-slate-600">
+                          Active Model ID (editable)
+                        </Label>
+                        <Input
+                          value={aiModel}
+                          onChange={(e) => setAiModel(e.target.value)}
+                          placeholder={PROVIDER_MODEL_OPTIONS[aiProvider][0]?.value}
+                          className="bg-white font-mono text-xs"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-xs text-slate-600">
+                          API Key (optional — overrides server env)
+                        </Label>
+                        <div className="relative flex items-center">
+                          <Input
+                            type={showApiKey ? "text" : "password"}
+                            value={aiApiKey}
+                            onChange={(e) => setAiApiKey(e.target.value)}
+                            placeholder={
+                              configuredProviders[aiProvider]
+                                ? "Using server env key (paste to override)"
+                                : "Paste your API key here..."
+                            }
+                            className="bg-white pr-9 font-mono text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowApiKey((v) => !v)}
+                            className="absolute right-2.5 text-slate-400 hover:text-slate-700"
+                            aria-label={showApiKey ? "Hide API key" : "Show API key"}
+                          >
+                            {showApiKey ? (
+                              <EyeOff className="h-4 w-4" />
+                            ) : (
+                              <Eye className="h-4 w-4" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   )}
                 </div>
